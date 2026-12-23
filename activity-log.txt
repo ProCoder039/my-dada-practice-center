@@ -14,3 +14,4 @@
 2026-12-22 14:43:46 fix text for clarity 9917
 2026-12-22 22:38:12 document cache 834
 2026-12-23 03:52:12 update records 3209
+2026-12-23 15:47:47 adjust details a bit 28570
