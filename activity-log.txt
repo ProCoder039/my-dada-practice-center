@@ -23,3 +23,4 @@
 2026-12-25 11:44:21 streamline changelog again 24582
 2026-12-25 19:31:45 review report 28842
 2026-12-26 05:51:49 update metadata for consistency 5212
+2026-12-26 11:38:57 rework config 16147
