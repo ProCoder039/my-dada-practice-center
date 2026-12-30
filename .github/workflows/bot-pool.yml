@@ -1,24 +1,4 @@
 name: Bot Pool
-
-# ONE bot per run ("slot"). Many slots run at the same time. Every bot opens its own free
-# trycloudflare.com address and REGISTERS it with the website (POST /api/bot-alert, protected by
-# BOT_ALERT_KEY). The website keeps the live list in MongoDB and hands the work to the bots in turn,
-# so all bots share the load. The address stays hidden in the logs (this repository is public).
-# Start/refill the pool with the workflow "Bot Pool Launcher".
-#
-# ONE SWITCH: repository variable AI_PROVIDERS (Settings -> Secrets and variables -> Actions -> Variables).
-# It is a LIST. The first AI gets the picture job; if it fails, the SAME job goes to the next one:
-#   duckai,lovko,gemini   Duck.ai first, then Lovko Chat, then Gemini
-#   duckai,lovko          Duck.ai, then Lovko Chat (Gemini is never used)
-#   lovko,duckai          Lovko Chat first, Duck.ai as the backup
-#   duckai                Duck.ai only (no backup)         <- this is also the default when nothing is set
-# Leave a name out to switch that AI off. Capital letters and spaces do not matter.
-# The old variable AI_PROVIDER (one name) still works when AI_PROVIDERS is not set.
-#   Duck.ai and Lovko need no login. Gemini: every bot takes exactly ONE Gemini session on its own
-#   (slot 1 -> session 1, slot 2 -> session 2 ... then it wraps around). Warm pages are switched on
-#   by this file only when Gemini is the FIRST one in the list.
-# After changing the variable: Cancel the running "Bot slot" runs and start "Bot Pool Launcher" again
-# (a running bot keeps the list it started with).
 run-name: "Bot slot ${{ inputs.slot }}"
 
 on:
@@ -32,7 +12,7 @@ on:
 
 permissions:
   contents: read
-  actions: write # lets the job start its own replacement run
+  actions: write
 
 jobs:
   bot:
@@ -42,40 +22,24 @@ jobs:
     env:
       BOT_PORT: "4000"
       BOT_SLOT: ${{ inputs.slot }}
+      TUNNEL_TOKEN: ${{ secrets[format('TUNNEL_TOKEN_{0}', inputs.slot)] }}
+      FIXED_URL: https://bot${{ inputs.slot }}.sebalagbe.com
       SITE_BASE_URL: ${{ vars.SITE_URL || 'https://sebalagbe.com' }}
       SKIP_DESKTOP: "1"
-      # Which AIs the bot uses, and in which order (see top of file). Order of choice:
-      # variable AI_PROVIDERS (list) -> old variable AI_PROVIDER (one name) -> "duckai".
       AI_PROVIDERS: ${{ vars.AI_PROVIDERS || vars.AI_PROVIDER || 'duckai' }}
-      # ---- Duck.ai. The bot is started with xvfb-run below, so Chrome has a (virtual) screen:
-      # do NOT set DUCKAI_HEADLESS (headless failed on GitHub, headed worked).
       DUCKAI_MAX_CHARS: "4300"
       DUCKAI_WAIT_MS: "150000"
-      # A Duck.ai window is opened in advance when a visitor has chosen a photo in the AI editor
-      # (the website's "strong" hint). 0 = off.
       DUCKAI_WARM_MAX: "3"
       DUCKAI_WARM_TTL_MS: "300000"
-      # Machine limit: about 20 headless Chromium pages fit on the 4 vCPU / 16 GB
-      # public runner. The jobs per Google account are worked out by the bot from
-      # the number of session files (4 sessions = 5 each, 10 sessions = 2 each).
       MAX_CONCURRENT_GENERATIONS: "3"
       MAX_JOB_RETRIES: "2"
-      # Warm pages: at the start of every run the bot opens Gemini pages for all sessions,
-      # one session after the other, and keeps them open. Set PREWARM to "0" to go back
-      # to the old way (a fresh page for every image).
-      PREWARM: ${{ startsWith(vars.AI_PROVIDERS || vars.AI_PROVIDER, 'gemini') && '1' || '0' }} # "1" only when Gemini is FIRST in the list
-      # "1" = session 1 works (and keeps its ready pages) until its job limit; only then session 2, 3, 4.
-      # Accounts that are not needed are never opened. WARM_PER_SESSION_MAX is not used in this mode.
+      PREWARM: ${{ startsWith(vars.AI_PROVIDERS || vars.AI_PROVIDER, 'gemini') && '1' || '0' }}
       STICKY_SESSIONS: "1"
       WARM_PAGES_PER_SESSION: "3"
-      # Demand mode: no page is opened at start. Pages open one by one when visitors
-      # arrive on the AI editor page (the website calls POST /warm-hint).
-      # To go back to the old "fresh page for every image" way, set PREWARM to "0".
-      WARM_DEMAND: ${{ startsWith(vars.AI_PROVIDERS || vars.AI_PROVIDER, 'gemini') && '1' || '0' }} # "1" only when Gemini is FIRST in the list
+      WARM_DEMAND: ${{ startsWith(vars.AI_PROVIDERS || vars.AI_PROVIDER, 'gemini') && '1' || '0' }}
       WARM_MAX_PAGES: "8"
       WARM_PER_SESSION_MAX: "2"
       WARM_OPEN_STAGGER_MS: "5000"
-      # One steady browser identity for every session.
       BROWSER_LOCALE: "en-US"
       FRESH_SESSION_DIR: "fresh-sessions"
       ASK_KEY: ${{ secrets.ASK_KEY }}
@@ -89,8 +53,6 @@ jobs:
       GEMINI_SESSION_JSON_8: ${{ secrets.GEMINI_SESSION_JSON_8 }}
       GEMINI_SESSION_JSON_9: ${{ secrets.GEMINI_SESSION_JSON_9 }}
       GEMINI_SESSION_JSON_10: ${{ secrets.GEMINI_SESSION_JSON_10 }}
-      # Email alerts are OFF (ALERT_WEBHOOK_URL is not set on purpose). The admin panel (Bot Status)
-      # reads everything from the bot on demand. BOT_ALERT_KEY is still needed for that detailed report.
       BOT_ALERT_KEY: ${{ secrets.BOT_ALERT_KEY }}
 
     defaults:
@@ -116,7 +78,6 @@ jobs:
       - name: Install bot dependencies
         shell: bash
         run: |
-          # Downloads can fail for a moment (network or registry hiccup): try up to 4 times.
           for attempt in 1 2 3 4; do
             if npm install; then
               exit 0
@@ -143,8 +104,6 @@ jobs:
       - name: Restore Gemini sessions
         shell: bash
         run: |
-          # Secrets GEMINI_SESSION_JSON_1 ... GEMINI_SESSION_JSON_10 (only the ones that exist are used).
-          # The list of AIs (AI_PROVIDERS): lower case, commas -> spaces, extra spaces removed.
           CHAIN="$(printf '%s' "$AI_PROVIDERS" | tr '[:upper:]' '[:lower:]' | tr ',;' '  ' | xargs || true)"
           FIRST="${CHAIN%% *}"
           USE_GEMINI=0
@@ -161,7 +120,6 @@ jobs:
           COUNT=${#AVAILABLE[@]}
 
           if [ "$USE_GEMINI" = "1" ] && [ "$COUNT" -ge 1 ]; then
-            # ONE bot = ONE Google account: slot 1 -> first session, slot 2 -> second ... (wraps around).
             IDX=$(( (BOT_SLOT - 1) % COUNT ))
             MINE="${AVAILABLE[$IDX]}"
             VAR="GEMINI_SESSION_JSON_${MINE}"
@@ -172,7 +130,6 @@ jobs:
             echo "- Gemini: slot ${BOT_SLOT} uses session ${MINE} (of ${COUNT})" >> "$GITHUB_STEP_SUMMARY"
           else
             if [ "$USE_GEMINI" = "1" ]; then
-              # Gemini is in the list but there is no session secret.
               if [ "$FIRST" = "gemini" ]; then
                 echo "::error::Gemini is the first AI in AI_PROVIDERS but no GEMINI_SESSION_JSON_N secret exists (need at least one)."
                 exit 1
@@ -180,7 +137,6 @@ jobs:
               echo "::warning::Gemini is in AI_PROVIDERS but no GEMINI_SESSION_JSON_N secret exists, so Gemini will be skipped."
               echo "- Gemini skipped (no session secret)" >> "$GITHUB_STEP_SUMMARY"
             fi
-            # No Gemini: sessions are restored like before if they exist, but they are not needed.
             for N in "${AVAILABLE[@]}"; do
               VAR="GEMINI_SESSION_JSON_${N}"
               printf '%s' "${!VAR}" > "gemini-session-${N}.json"
@@ -219,7 +175,6 @@ jobs:
       - name: Download cloudflared
         shell: bash
         run: |
-          # github.com sometimes answers 502/503/504 for a moment: try again, up to 8 times.
           URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
           for attempt in 1 2 3 4 5 6 7 8; do
             rm -f cloudflared
@@ -243,6 +198,11 @@ jobs:
       - name: Start temporary public tunnel
         shell: bash
         run: |
+          if [ -n "$TUNNEL_TOKEN" ]; then
+            nohup ./cloudflared tunnel --no-autoupdate run > cloudflared.log 2>&1 &
+            echo $! > cloudflared.pid
+            exit 0
+          fi
           nohup ./cloudflared tunnel --no-autoupdate \
             --url "http://127.0.0.1:${BOT_PORT}" \
             > cloudflared.log 2>&1 &
@@ -251,10 +211,14 @@ jobs:
       - name: Wait for public URL
         shell: bash
         run: |
+          if [ -n "$TUNNEL_TOKEN" ]; then
+            printf '%s\n' "$FIXED_URL" > public-url.txt
+            echo "Using the fixed address $FIXED_URL"
+            exit 0
+          fi
           for i in {1..30}; do
             PUBLIC_URL="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' cloudflared.log | head -n 1 || true)"
             if [ -n "$PUBLIC_URL" ]; then
-              # This repo is public: hide the URL in every log line from now on.
               echo "::add-mask::$PUBLIC_URL"
               printf '%s\n' "$PUBLIC_URL" > public-url.txt
               echo "Public URL found (hidden)."
@@ -266,34 +230,46 @@ jobs:
           sed -E 's#https://[-a-z0-9]+\.trycloudflare\.com#https://[hidden].trycloudflare.com#g' cloudflared.log | tail -n 40 || true
           exit 1
 
-      # A fresh trycloudflare.com address can take a few seconds before it answers.
       - name: Wait until public URL responds
         shell: bash
         run: |
           PUBLIC_URL="$(cat public-url.txt)"
-          echo "::add-mask::${PUBLIC_URL#https://}"
-          sleep 20
-          for i in {1..45}; do
-            if curl -fsS -m 10 --doh-url https://1.1.1.1/dns-query "${PUBLIC_URL}/health" > /dev/null; then
-              echo "Public URL is reachable."
-              exit 0
+          if [ -n "$TUNNEL_TOKEN" ]; then
+            for i in {1..30}; do
+              if curl -fsS -m 10 "${PUBLIC_URL}/health" > /dev/null; then
+                echo "Public URL is reachable."
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "::error::${PUBLIC_URL}/health did not answer. Check the route bot${BOT_SLOT} -> http://localhost:4000 and the token."
+            exit 1
+          fi
+          HOST="${PUBLIC_URL#https://}"
+          echo "::add-mask::$HOST"
+          END=$(( $(date +%s) + 1800 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            if curl -s -m 10 "https://dns.google/resolve?name=${HOST}&type=A" | grep -q '"Answer"'; then
+              if curl -fsS -m 10 --doh-url https://dns.google/dns-query "${PUBLIC_URL}/health" > /dev/null; then
+                echo "Public URL is reachable."
+                exit 0
+              fi
+            else
+              echo "$(date -u +%T) DNS record not published yet, waiting..."
             fi
-            sleep 4
+            sleep 20
           done
-          echo "::error::Public URL did not become reachable."
+          echo "::error::Public URL did not become reachable in 30 minutes."
           exit 1
 
-      # Tells the website "this bot exists, use it". Never prints the address.
       - name: Register this bot with the website
         shell: bash
         run: |
           cat > register.sh <<'REGEOF'
           #!/usr/bin/env bash
-          # usage: register.sh register|unregister   (uses public-url.txt, BOT_SLOT, BOT_ALERT_KEY, SITE_BASE_URL)
           ACTION="${1:-register}"
           URL="$(cat public-url.txt 2>/dev/null || true)"
           [ -n "$URL" ] || exit 1
-          # The AI order of this bot (AI_PROVIDERS), so the admin panel can show the mode from the database.
           CHAIN="$(printf '%s' "${AI_PROVIDERS:-duckai}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z' ' ' | xargs || true)"
           BODY="$(printf '{"pool":{"action":"%s","slot":%s,"url":"%s","chain":"%s"}}' "$ACTION" "$BOT_SLOT" "$URL" "${CHAIN:-duckai}")"
           KEY="$(printf '%s' "${BOT_ALERT_KEY}" | tr -d '[:space:]')"
@@ -310,7 +286,6 @@ jobs:
             exit 0
           fi
 
-          # The website may still be starting (or restarting): try for up to 10 minutes.
           for i in {1..60}; do
             if bash register.sh register; then
               echo "Bot slot ${BOT_SLOT} is registered with the website."
@@ -333,17 +308,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SESSION_WRITE_TOKEN: ${{ secrets.SESSION_WRITE_TOKEN }}
         run: |
-          # Every slot lives a little shorter than the one before it (slot 1 = 340 min, slot 2 = 335 ...),
-          # so the replacements are spread out and never all restart at the same moment.
           LIFETIME=$((340 - (BOT_SLOT - 1) * 5))
           if [ "$LIFETIME" -lt 60 ]; then LIFETIME=60; fi
           JOB_START="${JOB_START_EPOCH:-$(date +%s)}"
           END_AT=$((JOB_START + LIFETIME * 60))
           HARD_END=$((JOB_START + 355 * 60))
           if [ "$END_AT" -gt "$HARD_END" ]; then END_AT="$HARD_END"; fi
-          # 15 minutes before the end the replacement run is started.
           HANDOFF_AT=$((END_AT - 15 * 60))
-          # 4 minutes before the end this bot leaves the list (no new pictures) and finishes the ones it has.
           DRAIN_AT=$((END_AT - 4 * 60))
           HANDOFF_DONE=0
           DRAINED=0
@@ -373,7 +344,8 @@ jobs:
           public_up() {
             local URL
             URL="$(cat public-url.txt 2>/dev/null || true)"
-            [ -n "$URL" ] && curl -fsS -m 15 --doh-url https://1.1.1.1/dns-query "${URL}/health" > /dev/null 2>&1
+            if [ -n "$TUNNEL_TOKEN" ]; then curl -fsS -m 15 "${URL}/health" > /dev/null 2>&1; return; fi
+            [ -n "$URL" ] && curl -fsS -m 15 --doh-url https://dns.google/dns-query "${URL}/health" > /dev/null 2>&1
           }
 
           restart_tunnel() {
@@ -382,6 +354,14 @@ jobs:
             if [ -f cloudflared.pid ]; then kill "$(cat cloudflared.pid)" 2>/dev/null || true; fi
             sleep 2
             : > cloudflared.log
+            if [ -n "$TUNNEL_TOKEN" ]; then
+              nohup ./cloudflared tunnel --no-autoupdate run > cloudflared.log 2>&1 &
+              echo $! > cloudflared.pid
+              sleep 15
+              bash register.sh register > /dev/null 2>&1 || true
+              echo "[watchdog] named tunnel restarted."
+              return 0
+            fi
             nohup ./cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${BOT_PORT}" > cloudflared.log 2>&1 &
             echo $! > cloudflared.pid
             local i j NEW_URL
@@ -391,10 +371,10 @@ jobs:
                 echo "::add-mask::$NEW_URL"
                 echo "::add-mask::${NEW_URL#https://}"
                 printf '%s\n' "$NEW_URL" > public-url.txt
-                sleep 20
-                for j in {1..45}; do
-                  if curl -fsS -m 10 --doh-url https://1.1.1.1/dns-query "${NEW_URL}/health" > /dev/null 2>&1; then break; fi
-                  sleep 4
+                for j in {1..90}; do
+                  if curl -s -m 10 "https://dns.google/resolve?name=${NEW_URL#https://}&type=A" | grep -q '"Answer"' \
+                    && curl -fsS -m 10 --doh-url https://dns.google/dns-query "${NEW_URL}/health" > /dev/null 2>&1; then break; fi
+                  sleep 20
                 done
                 bash register.sh register > /dev/null 2>&1 || true
                 echo "[watchdog] new tunnel is up and registered."
@@ -406,9 +386,7 @@ jobs:
             return 1
           }
 
-          # Saves renewed Google cookies back into the secrets (Gemini mode only).
           push_cookies() {
-            # Only the first SESSION_COUNT slots save cookies (slot N owns session N), so two bots never write the same secret.
             { [ "${SESSION_COUNT:-0}" -ge 1 ] && [ "$BOT_SLOT" -le "${SESSION_COUNT:-0}" ]; } || return 0
             [ -n "$SESSION_WRITE_TOKEN" ] || return 0
             [ -d fresh-sessions ] || return 0
@@ -480,7 +458,6 @@ jobs:
               continue
             fi
 
-            # Heartbeat: tells the website "I am still alive" (an entry expires after 90 seconds).
             if bash register.sh register > /dev/null 2>&1; then
               BEAT_FAILS=0
             else
