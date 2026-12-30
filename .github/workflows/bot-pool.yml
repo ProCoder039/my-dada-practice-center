@@ -271,8 +271,10 @@ jobs:
         shell: bash
         run: |
           PUBLIC_URL="$(cat public-url.txt)"
+          echo "::add-mask::${PUBLIC_URL#https://}"
+          sleep 20
           for i in {1..45}; do
-            if curl -fsS -m 10 "${PUBLIC_URL}/health" > /dev/null; then
+            if curl -fsS -m 10 --doh-url https://1.1.1.1/dns-query "${PUBLIC_URL}/health" > /dev/null; then
               echo "Public URL is reachable."
               exit 0
             fi
@@ -371,7 +373,7 @@ jobs:
           public_up() {
             local URL
             URL="$(cat public-url.txt 2>/dev/null || true)"
-            [ -n "$URL" ] && curl -fsS -m 15 "${URL}/health" > /dev/null 2>&1
+            [ -n "$URL" ] && curl -fsS -m 15 --doh-url https://1.1.1.1/dns-query "${URL}/health" > /dev/null 2>&1
           }
 
           restart_tunnel() {
@@ -387,9 +389,11 @@ jobs:
               NEW_URL="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' cloudflared.log | head -n 1 || true)"
               if [ -n "$NEW_URL" ]; then
                 echo "::add-mask::$NEW_URL"
+                echo "::add-mask::${NEW_URL#https://}"
                 printf '%s\n' "$NEW_URL" > public-url.txt
+                sleep 20
                 for j in {1..45}; do
-                  if curl -fsS -m 10 "${NEW_URL}/health" > /dev/null 2>&1; then break; fi
+                  if curl -fsS -m 10 --doh-url https://1.1.1.1/dns-query "${NEW_URL}/health" > /dev/null 2>&1; then break; fi
                   sleep 4
                 done
                 bash register.sh register > /dev/null 2>&1 || true
