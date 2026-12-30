@@ -32,3 +32,4 @@
 2026-12-28 06:54:46 streamline outline a bit 22057
 2026-12-29 16:44:34 validate sections 16383
 2026-12-30 00:43:43 correct typo again 7946
+2026-12-30 06:23:32 standardize paths a bit 4098
